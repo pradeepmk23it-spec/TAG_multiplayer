@@ -1,5 +1,6 @@
 /**
  * Socket Manager - Handles all WebSocket communication with the server
+ * Fully Render-compatible with HTTPS/WSS
  */
 
 class SocketManager {
@@ -15,16 +16,16 @@ class SocketManager {
      * Connect to the game server
      */
     connect() {
-        // Determine server URL based on environment
-        const serverUrl = window.location.hostname === 'localhost' 
-            ? 'http://localhost:3000'
-            : window.location.origin;
+        // Determine server URL
+        const serverUrl = window.location.hostname === 'localhost'
+            ? 'http://localhost:3000' // Local dev server
+            : 'https://tag-multiplayer-1.onrender.com'; // Render production server
 
         this.socket = io(serverUrl, {
             transports: ['websocket', 'polling'],
             reconnection: true,
-            reconnectionAttempts: 5,
-            reconnectionDelay: 1000
+            reconnectionAttempts: 10,
+            reconnectionDelay: 1000,
         });
 
         this.setupEventListeners();
@@ -45,7 +46,7 @@ class SocketManager {
         });
 
         this.socket.on('disconnect', (reason) => {
-            console.log('Disconnected from server:', reason);
+            console.warn('Disconnected from server:', reason);
             this.connected = false;
             this.updateConnectionStatus('disconnected');
             this.trigger('disconnected', { reason });
@@ -53,8 +54,14 @@ class SocketManager {
 
         this.socket.on('connect_error', (error) => {
             console.error('Connection error:', error);
+            this.connected = false;
             this.updateConnectionStatus('error');
             this.trigger('connectionError', { error });
+        });
+
+        this.socket.on('reconnect_attempt', (attemptNumber) => {
+            console.log('Reconnection attempt:', attemptNumber);
+            this.updateConnectionStatus('reconnecting');
         });
 
         this.socket.on('reconnect', (attemptNumber) => {
@@ -62,6 +69,11 @@ class SocketManager {
             this.connected = true;
             this.updateConnectionStatus('connected');
             this.trigger('reconnected', { attempts: attemptNumber });
+        });
+
+        this.socket.on('reconnect_failed', () => {
+            console.error('Reconnection failed');
+            this.updateConnectionStatus('error');
         });
 
         // Room events
@@ -109,46 +121,30 @@ class SocketManager {
             this.trigger('gameError', data);
         });
 
-        this.socket.on('playerMoved', (data) => {
-            this.trigger('playerMoved', data);
-        });
-
-        this.socket.on('gameSync', (data) => {
-            this.trigger('gameSync', data);
-        });
-
+        this.socket.on('playerMoved', (data) => this.trigger('playerMoved', data));
+        this.socket.on('gameSync', (data) => this.trigger('gameSync', data));
         this.socket.on('tagOccurred', (data) => {
             console.log('Tag! New IT:', data.newIt);
             this.trigger('tagOccurred', data);
         });
-
         this.socket.on('newIt', (data) => {
             console.log('New IT assigned:', data.newItId);
             this.trigger('newIt', data);
         });
-
         this.socket.on('gameEnded', (data) => {
             console.log('Game ended! Winner:', data.winner?.name);
             this.trigger('gameEnded', data);
         });
-
         this.socket.on('durationChanged', (data) => {
             console.log('Duration changed:', data.duration);
             this.trigger('durationChanged', data);
         });
-
         this.socket.on('returnToLobby', (data) => {
             console.log('Returning to lobby');
             this.trigger('returnToLobby', data);
         });
-
-        this.socket.on('gameState', (data) => {
-            this.trigger('gameState', data);
-        });
-
-        this.socket.on('chatMessage', (data) => {
-            this.trigger('chatMessage', data);
-        });
+        this.socket.on('gameState', (data) => this.trigger('gameState', data));
+        this.socket.on('chatMessage', (data) => this.trigger('chatMessage', data));
     }
 
     /**
@@ -156,10 +152,11 @@ class SocketManager {
      */
     updateConnectionStatus(status) {
         const statusEl = document.getElementById('connection-status');
+        if (!statusEl) return;
         const textEl = statusEl.querySelector('.status-text');
-        
+
         statusEl.className = 'connection-status ' + status;
-        
+
         switch (status) {
             case 'connected':
                 textEl.textContent = 'Connected';
@@ -170,6 +167,9 @@ class SocketManager {
             case 'error':
                 textEl.textContent = 'Connection Error';
                 break;
+            case 'reconnecting':
+                textEl.textContent = 'Reconnecting...';
+                break;
             default:
                 textEl.textContent = 'Connecting...';
         }
@@ -179,9 +179,7 @@ class SocketManager {
      * Register event callback
      */
     on(event, callback) {
-        if (!this.callbacks[event]) {
-            this.callbacks[event] = [];
-        }
+        if (!this.callbacks[event]) this.callbacks[event] = [];
         this.callbacks[event].push(callback);
         return this;
     }
@@ -190,101 +188,25 @@ class SocketManager {
      * Trigger event callbacks
      */
     trigger(event, data) {
-        if (this.callbacks[event]) {
-            this.callbacks[event].forEach(callback => callback(data));
-        }
+        if (this.callbacks[event]) this.callbacks[event].forEach(cb => cb(data));
     }
 
-    /**
-     * Create a new room
-     */
-    createRoom(playerName) {
-        this.socket.emit('createRoom', { playerName });
-    }
+    // ---------------- Room & Game Methods ----------------
+    createRoom(playerName) { this.socket.emit('createRoom', { playerName }); }
+    joinRoom(roomCode, playerName) { this.socket.emit('joinRoom', { roomCode, playerName }); }
+    leaveRoom() { this.socket.emit('leaveRoom'); }
+    startGame() { this.socket.emit('startGame'); }
+    sendMovement(x, y, vx, vy) { this.socket.emit('playerMove', { x, y, vx, vy }); }
+    sendInput(input) { this.socket.emit('playerInput', input); }
+    sendChatMessage(message) { this.socket.emit('chatMessage', { message }); }
+    setDuration(duration) { this.socket.emit('setDuration', { duration }); }
+    playAgain() { this.socket.emit('playAgain'); }
+    backToLobby() { this.socket.emit('backToLobby'); }
+    requestGameState() { this.socket.emit('requestGameState'); }
 
-    /**
-     * Join an existing room
-     */
-    joinRoom(roomCode, playerName) {
-        this.socket.emit('joinRoom', { roomCode, playerName });
-    }
-
-    /**
-     * Leave current room
-     */
-    leaveRoom() {
-        this.socket.emit('leaveRoom');
-    }
-
-    /**
-     * Start the game (host only)
-     */
-    startGame() {
-        this.socket.emit('startGame');
-    }
-
-    /**
-     * Send player movement update
-     */
-    sendMovement(x, y, vx, vy) {
-        this.socket.emit('playerMove', { x, y, vx, vy });
-    }
-
-    /**
-     * Send player input
-     */
-    sendInput(input) {
-        this.socket.emit('playerInput', input);
-    }
-
-    /**
-     * Send chat message
-     */
-    sendChatMessage(message) {
-        this.socket.emit('chatMessage', { message });
-    }
-
-    /**
-     * Set game duration
-     */
-    setDuration(duration) {
-        this.socket.emit('setDuration', { duration });
-    }
-
-    /**
-     * Play again
-     */
-    playAgain() {
-        this.socket.emit('playAgain');
-    }
-
-    /**
-     * Back to lobby
-     */
-    backToLobby() {
-        this.socket.emit('backToLobby');
-    }
-
-    /**
-     * Request current game state
-     */
-    requestGameState() {
-        this.socket.emit('requestGameState');
-    }
-
-    /**
-     * Get current player ID
-     */
-    getPlayerId() {
-        return this.playerId;
-    }
-
-    /**
-     * Check if connected
-     */
-    isConnected() {
-        return this.connected;
-    }
+    // ---------------- Utility Methods ----------------
+    getPlayerId() { return this.playerId; }
+    isConnected() { return this.connected; }
 }
 
 // Create global socket manager instance
